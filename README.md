@@ -1,8 +1,8 @@
 # Parallax
 
-Parallax is a dual-perspective cybersecurity training platform for university labs. Students work through safe, Docker-isolated scenarios as Red Team operators while Blue Team analysts watch the matching security telemetry, write notes, triage events, and review a debrief timeline.
+Parallax is a red/blue cyber range for university security labs. Students attack Docker-isolated scenarios from a browser Kali terminal (Red Team). Their activity goes through Filebeat and Elasticsearch into a Sigma-style YAML rule engine, which raises alerts on a live SIEM console for the analysts watching the same match (Blue Team).
 
-The current MVP is intentionally focused on three high-fidelity scenarios:
+> Graduation project, B.Sc. Cyber Security, University of Jordan (2026). It was built by a student team, with help from AI coding assistants.
 
 | ID | Scenario | Focus |
 | --- | --- | --- |
@@ -10,7 +10,9 @@ The current MVP is intentionally focused on three high-fidelity scenarios:
 | SC-02 | Nexora Financial | Samba4 Active Directory compromise and detection |
 | SC-03 | Orion Logistics | Phishing campaign, simulated endpoint activity, and SOC response |
 
-All attack activity is designed for isolated Docker networks only. Parallax is not a tool for testing real systems.
+All attack activity runs inside isolated Docker networks. Parallax is not a tool for testing real systems.
+
+Stack: FastAPI, React (Vite), PostgreSQL, Redis, Elasticsearch and Filebeat, Nginx, Docker. Detection rules: `backend/src/siem/rules/`.
 
 ## New here? Start with the Complete Setup Guide
 
