@@ -48,6 +48,9 @@ from src.db.database import AsyncSessionLocal, Session
 _CPU_PERIOD = 100000
 _CPU_QUOTA = 50000  # 0.5 cores
 _MEM_LIMIT = "512m"
+# Caps processes per student container so a fork bomb (":(){ :|:& };:") cannot
+# exhaust the host's PID table and take down every other student and the backend.
+_PIDS_LIMIT = 512
 
 # Scenario profile â†’ target services that must be running
 _SCENARIO_TARGETS: dict[str, list[str]] = {
@@ -193,11 +196,38 @@ def _ensure_scenario_targets(scenario_id: str, force_reset: bool = True) -> None
         print(f"[Sandbox] Scenario targets for {profile} unavailable: {exc}")
 
 
+def _other_students_on_scenario(scenario_id: str) -> bool:
+    """True if any student Kali container for this scenario is still present.
+
+    Scenario targets (webapp, DC, ...) are shared by every student on the same
+    scenario. Stopping them when ONE student ends or restarts would cut off
+    everyone else mid-exercise. On any Docker error we answer True (keep the
+    targets running) because an idle target is cheaper than a broken class.
+    """
+    try:
+        client = _get_client()
+        others = client.containers.list(
+            all=True,
+            filters={
+                "label": [
+                    "parallax_role=kali",
+                    f"parallax_scenario={scenario_id}",
+                ]
+            },
+        )
+        return len(others) > 0
+    except (DockerException, APIError, RuntimeError):
+        return True
+
+
 def _teardown_scenario_targets(scenario_id: str) -> None:
-    """Stop scenario-specific targets."""
+    """Stop scenario-specific targets once no other student is using them."""
     profile = scenario_id.lower().replace("-", "")
     targets = _SCENARIO_TARGETS.get(profile)
     if not targets or not _COMPOSE_FILE.exists():
+        return
+    if _other_students_on_scenario(scenario_id):
+        logger.info("[Sandbox] Keeping %s targets up: other sessions still use them", scenario_id)
         return
 
     try:
@@ -315,6 +345,7 @@ def _start_sync(session_id: str, scenario_id: str) -> Tuple[str, str]:
             cpu_period=_CPU_PERIOD,
             cpu_quota=_CPU_QUOTA,
             mem_limit=_MEM_LIMIT,
+            pids_limit=_PIDS_LIMIT,
             cap_drop=["ALL"],
             security_opt=["no-new-privileges"],
             labels={
