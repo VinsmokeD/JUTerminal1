@@ -161,7 +161,8 @@ async def list_playbooks():
                 {
                     "scenario_id": scenario_id,
                     "title": get_playbook_title(scenario_id),
-                    "file_path": str(playbook_file),
+                    # Absolute server paths were returned here (unauthenticated); they
+                    # only help an attacker map the container filesystem.
                     "available": True,
                 }
             )

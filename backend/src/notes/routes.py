@@ -1,5 +1,5 @@
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 
@@ -15,7 +15,8 @@ VALID_TAGS = {"finding", "evidence", "todo", "ioc", "remediation", "note"}
 class NoteCreate(BaseModel):
     session_id: str
     tag: str
-    content: str
+    # Bounded: notes are stored in Postgres and summarised into the AI tutor prompt.
+    content: str = Field(max_length=50_000)
     phase: int = 1
 
 

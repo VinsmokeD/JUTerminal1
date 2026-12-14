@@ -1,5 +1,5 @@
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 
@@ -12,13 +12,13 @@ router = APIRouter()
 
 
 class ContainmentRequest(BaseModel):
-    action_type: str  # block_ip | kill_pid | isolate_host
-    target_value: str
+    action_type: str = Field(max_length=32)  # block_ip | kill_pid | isolate_host
+    target_value: str = Field(max_length=256)  # stored in the audit log; keep it bounded
 
 
 class OsqueryRequest(BaseModel):
-    target: str
-    query: str
+    target: str = Field(max_length=128)
+    query: str = Field(max_length=2000)
 
 
 @router.post("/{session_id}/contain")
@@ -84,6 +84,14 @@ async def list_actions(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> list[dict]:
+    # Ownership check (was missing): any logged-in user could read another
+    # student's containment history by guessing/reusing a session id.
+    owned = await db.execute(
+        select(Session.id).where(Session.id == session_id, Session.user_id == current_user.id)
+    )
+    if owned.scalar_one_or_none() is None:
+        raise HTTPException(status_code=404, detail="Session not found")
+
     result = await db.execute(
         select(ContainmentAction)
         .where(ContainmentAction.session_id == session_id)

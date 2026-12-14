@@ -54,14 +54,17 @@ async def request_hint(
     phase_hints = role_hints.get(str(session.phase), {})
     static_hint = phase_hints.get(f"L{body.level}")
 
-    # Fall back to AI hint
-    state = {
-        "scenario_id": session.scenario_id,
-        "role": session.role,
-        "phase": session.phase,
-        "methodology": session.methodology,
-    }
-    ai_hint = await get_ai_hint(session.id, state, None, body.level)
+    # Fall back to AI hint only when there is no static hint. Calling the LLM
+    # unconditionally spent tokens/budget on an answer that was then discarded.
+    ai_hint = None
+    if not static_hint:
+        state = {
+            "scenario_id": session.scenario_id,
+            "role": session.role,
+            "phase": session.phase,
+            "methodology": session.methodology,
+        }
+        ai_hint = await get_ai_hint(session.id, state, None, body.level)
 
     # Static hints can be arrays (step-by-step) or strings
     if isinstance(static_hint, list):

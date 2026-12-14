@@ -1,7 +1,32 @@
+from typing import Any
+
 from fastapi import APIRouter, HTTPException
 from src.scenarios.loader import list_scenarios, load_scenario
 
 router = APIRouter()
+
+# Fields of a flag definition that reveal the answer. They stay server-side and are
+# only used by validate_flag(); the public scenario endpoint must never return them.
+_FLAG_ANSWER_KEYS = {"value", "value_pattern"}
+
+
+def public_scenario_view(spec: dict[str, Any]) -> dict[str, Any]:
+    """Return a copy of a scenario spec that is safe to send to students.
+
+    load_scenario() is lru_cached and returns a shared dict, so never mutate it.
+    """
+    public = dict(spec)
+    flags = spec.get("flags")
+    if isinstance(flags, list):
+        public["flags"] = [
+            (
+                {k: v for k, v in flag.items() if k not in _FLAG_ANSWER_KEYS}
+                if isinstance(flag, dict)
+                else flag
+            )
+            for flag in flags
+        ]
+    return public
 
 
 @router.get("", include_in_schema=False)
@@ -14,7 +39,7 @@ async def list_all_scenarios() -> list[dict]:
 @router.get("/{scenario_id}")
 async def get_scenario(scenario_id: str) -> dict:
     try:
-        return load_scenario(scenario_id.upper())
+        return public_scenario_view(load_scenario(scenario_id.upper()))
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except FileNotFoundError as exc:
