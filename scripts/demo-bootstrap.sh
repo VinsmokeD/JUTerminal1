@@ -70,6 +70,7 @@ write_env_file() {
   local domain="$1"
   local jwt_secret
   local postgres_password
+  local admin_password
 
   if [[ -f "${APP_DIR}/.env" ]]; then
     echo "Keeping existing ${APP_DIR}/.env"
@@ -78,6 +79,7 @@ write_env_file() {
 
   jwt_secret="$(openssl rand -hex 32)"
   postgres_password="$(openssl rand -hex 24)"
+  admin_password="$(openssl rand -hex 16)"
 
   cat > "${APP_DIR}/.env" <<ENV
 PARALLAX_DOMAIN=${domain}
@@ -96,6 +98,9 @@ REDIS_URL=redis://redis:6379/0
 
 JWT_SECRET=${jwt_secret}
 JWT_EXPIRY_HOURS=8
+
+ADMIN_USERNAME=admin
+ADMIN_PASSWORD=${admin_password}
 
 DOCKER_SOCKET=/var/run/docker.sock
 SCENARIO_NETWORK_PREFIX=172.20
@@ -137,6 +142,7 @@ main() {
   echo "Domain: ${domain}"
   echo
   echo "If OPENROUTER_API_KEY is still a placeholder, edit ${APP_DIR}/.env before the demo."
+  echo "The instructor login is admin; its generated password is ADMIN_PASSWORD in ${APP_DIR}/.env."
   echo "Then run:"
   echo "  cd ${APP_DIR} && bash scripts/demo-deploy.sh"
 }
