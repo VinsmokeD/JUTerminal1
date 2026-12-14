@@ -21,11 +21,31 @@ router = APIRouter()
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/auth/login")
 PASSWORD_HASH_PREFIX = "bcrypt_sha256$"
 LEGACY_PASSWORD_HASH_PREFIXES = ("bcrypt-sha256$",)
+PASSWORD_MAX_LENGTH = 128
+# Usernames are shown to instructors in dashboards and exported to grade CSVs, so
+# keep them to a plain, printable charset (no spaces, markup, or spreadsheet formulas).
+USERNAME_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.@-]{2,63}$")
+
+
+def validate_username(value: str) -> str:
+    """Return the trimmed username or raise ValueError if it breaks the policy."""
+    value = value.strip()
+    if not USERNAME_PATTERN.fullmatch(value):
+        raise ValueError(
+            "Username must be 3-64 characters: letters, digits, and _ . @ - "
+            "(starting with a letter or digit)"
+        )
+    return value
 
 
 class UserCreate(BaseModel):
     username: str
     password: str
+
+    @field_validator("username")
+    @classmethod
+    def _enforce_username_policy(cls, value: str) -> str:
+        return validate_username(value)
 
     @field_validator("password")
     @classmethod
@@ -35,6 +55,8 @@ class UserCreate(BaseModel):
             raise ValueError(
                 f"Password must be at least {settings.PASSWORD_MIN_LENGTH} characters long"
             )
+        if len(value) > PASSWORD_MAX_LENGTH:
+            raise ValueError(f"Password must be at most {PASSWORD_MAX_LENGTH} characters long")
         if not re.search(r"[a-z]", value):
             raise ValueError("Password must contain a lowercase letter")
         if not re.search(r"[A-Z]", value):
@@ -74,6 +96,11 @@ def verify_password(plain: str, hashed: str) -> bool:
         return bcrypt.checkpw(password, stored_hash.encode("ascii"))
     except ValueError:
         return False
+
+
+# Hash checked when the username does not exist, so a failed login takes the same
+# time either way and response timing does not reveal which usernames are real.
+_DUMMY_PASSWORD_HASH = hash_password("parallax-timing-equaliser")
 
 
 def create_token(user_id: str, username: str) -> str:
@@ -196,11 +223,18 @@ async def login(
     db: AsyncSession = Depends(get_db),
 ):
     ip = request.client.host if request.client else "unknown"
-    await enforce_rate_limit(f"rate_limit:login:{ip}", limit=30, window=300)
+    # Keyed by IP *and* username: behind nginx every student shares the proxy's IP,
+    # so an IP-only bucket let ~30 logins lock out a whole classroom for 5 minutes.
+    # Per-account buckets still cap password guessing against any one account.
+    login_key = form.username.strip().lower()[:64]
+    await enforce_rate_limit(f"rate_limit:login:{ip}:{login_key}", limit=30, window=300)
 
     result = await db.execute(select(User).where(User.username == form.username))
     user = result.scalar_one_or_none()
-    if not user or not verify_password(form.password, user.password_hash):
+    if not user:
+        verify_password(form.password, _DUMMY_PASSWORD_HASH)
+        raise HTTPException(status_code=401, detail="Invalid credentials")
+    if not verify_password(form.password, user.password_hash):
         raise HTTPException(status_code=401, detail="Invalid credentials")
 
     await record_activity(db, user.id, "login", None, {"username": user.username})

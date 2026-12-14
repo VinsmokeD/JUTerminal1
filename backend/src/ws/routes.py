@@ -29,6 +29,7 @@ from src.cache.redis import (
     _get as get_redis_client,
 )
 from src.activity.service import record_activity
+from src.auth.routes import is_token_revoked
 from src.scenarios.gatekeeper import check_command
 from src.scenarios.loader import load_scenario
 from src.scenarios.scope_enforcer import check_scope
@@ -51,6 +52,8 @@ _HINT_PENALTIES = {
     "intermediate": {1: 5, 2: 10, 3: 20},
     "experienced": {1: 10, 2: 20, 3: 40},
 }
+_MAX_TERMINAL_FRAME_CHARS = 65536  # generous for pastes; caps memory per frame
+_HINT_VERBOSITY = {"concise", "balanced", "detailed"}
 _ACTIVE_SESSIONS_KEY = "parallax:active_sessions"  # Redis hash: session_id â†’ JSON session state
 
 router = APIRouter()
@@ -89,12 +92,18 @@ def _active_session_payload(session_state: dict[str, Any]) -> str:
 
 
 async def _authenticate(token: str) -> str | None:
-    """Return user_id from JWT or None if invalid."""
+    """Return user_id from JWT or None if invalid or revoked (logged out)."""
+    if not isinstance(token, str) or not token:
+        return None
     try:
-        payload = jwt.decode(token, settings.JWT_SECRET, algorithms=["HS256"])
-        return payload.get("sub")
+        payload = jwt.decode(token, settings.JWT_SECRET, algorithms=[settings.JWT_ALGORITHM])
     except JWTError:
         return None
+    # Same blocklist the REST API uses: a token revoked by /api/auth/logout must not
+    # keep opening terminals.
+    if await is_token_revoked(payload.get("jti")):
+        return None
+    return payload.get("sub")
 
 
 async def _send_reconnect_history(websocket: WebSocket, session_id: str) -> None:
@@ -532,12 +541,14 @@ async def websocket_endpoint(websocket: WebSocket, session_id: str) -> None:
         auth_msg = await asyncio.wait_for(websocket.receive_text(), timeout=5.0)
         data = json.loads(auth_msg)
         token = data.get("token", "")
-    except (asyncio.TimeoutError, json.JSONDecodeError):
+    except (asyncio.TimeoutError, json.JSONDecodeError, AttributeError, WebSocketDisconnect):
+        await _decrement_ws_counter()
         await websocket.close(code=4001)
         return
 
     user_id = await _authenticate(token)
     if not user_id:
+        await _decrement_ws_counter()
         await websocket.close(code=4001)
         return
 
@@ -552,6 +563,7 @@ async def websocket_endpoint(websocket: WebSocket, session_id: str) -> None:
         )
         session = result.scalar_one_or_none()
         if not session:
+            await _decrement_ws_counter()
             await websocket.close(code=4004)
             return
         session_state: dict[str, Any] = {
@@ -1023,7 +1035,8 @@ async def websocket_endpoint(websocket: WebSocket, session_id: str) -> None:
                 if not input_unlocked and not force_unlocked:
                     continue
                 raw_data = msg.get("data", "")
-                if raw_data:
+                if isinstance(raw_data, str) and raw_data:
+                    raw_data = raw_data[:_MAX_TERMINAL_FRAME_CHARS]
                     await send_terminal_input(session_id, raw_data)
                     # Authoritative server-side command capture: reconstruct
                     # completed commands straight from the keystroke stream so
@@ -1044,8 +1057,8 @@ async def websocket_endpoint(websocket: WebSocket, session_id: str) -> None:
                     )
                     continue
                 command = msg.get("data", "")
-                if command.strip():
-                    await _enqueue_command(command)
+                if isinstance(command, str) and command.strip():
+                    await _enqueue_command(command[:_MAX_TERMINAL_FRAME_CHARS])
 
             elif msg_type == "tutor_question":
                 try:
@@ -1137,8 +1150,8 @@ async def websocket_endpoint(websocket: WebSocket, session_id: str) -> None:
                 if not input_unlocked and not force_unlocked:
                     continue
                 command = msg.get("data", "")
-                if command:
-                    await send_terminal_input(session_id, command)
+                if isinstance(command, str) and command:
+                    await send_terminal_input(session_id, command[:_MAX_TERMINAL_FRAME_CHARS])
 
             elif msg_type == "toggle_mode":
                 new_mode = msg.get("mode", "learn")
@@ -1173,10 +1186,17 @@ async def websocket_endpoint(websocket: WebSocket, session_id: str) -> None:
                     )
 
             elif msg_type == "request_hint":
-                level = msg.get("level", 1)
+                # Clamp client-supplied values: level drives score penalties, and
+                # verbosity is forwarded into the LLM prompt (keep it to known words).
+                try:
+                    level = min(3, max(1, int(msg.get("level", 1))))
+                except (TypeError, ValueError):
+                    level = 1
                 verbosity = msg.get("verbosity", "balanced")
+                if verbosity not in _HINT_VERBOSITY:
+                    verbosity = "balanced"
                 session_state["ai_verbosity"] = verbosity
-                asyncio.create_task(_send_hint(int(level)))
+                asyncio.create_task(_send_hint(level))
 
     except WebSocketDisconnect:
         pass

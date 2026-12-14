@@ -15,6 +15,10 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+# Least privilege for the GITHUB_TOKEN: CI only needs to read the code.
+permissions:
+  contents: read
+
 jobs:
   # ── GATE: the real test suite against ephemeral Postgres + Redis ───────────
   backend-test:

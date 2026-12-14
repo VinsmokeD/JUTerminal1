@@ -86,10 +86,14 @@ const parseAIHint = (text) => {
 
 const renderTextWithMarkdown = (text) => {
   if (!text) return ''
-  let escaped = text
+  // Escape quotes too: the link rule below puts text inside an href="..." attribute,
+  // and an unescaped quote there lets LLM/student text add event-handler attributes.
+  let escaped = String(text)
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
 
   // Bold: **text**
   escaped = escaped.replace(/\*\*([^*]+)\*\*/g, '<strong class="font-bold text-txt-primary">$1</strong>')
@@ -98,7 +102,12 @@ const renderTextWithMarkdown = (text) => {
   escaped = escaped.replace(/`([^`]+)`/g, '<code class="px-1.5 py-0.5 rounded bg-surface-3 border border-cs-border font-mono text-[11px] text-cs-blue font-semibold">$1</code>')
 
   // Links: [text](url)
-  escaped = escaped.replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer" class="text-cs-blue hover:underline font-medium">$1</a>')
+  // Only http(s) targets become links; anything else (javascript:, data:, ...) stays text.
+  escaped = escaped.replace(/\[([^\]]+)\]\(([^)]+)\)/g, (match, label, url) =>
+    /^https?:\/\/[^\s<>]+$/i.test(url.trim())
+      ? `<a href="${url.trim()}" target="_blank" rel="noopener noreferrer" class="text-cs-blue hover:underline font-medium">${label}</a>`
+      : match
+  )
 
   // Line breaks
   escaped = escaped.replace(/\n/g, '<br />')
