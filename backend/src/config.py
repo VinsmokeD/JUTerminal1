@@ -75,10 +75,46 @@ class Settings(BaseSettings):
 settings = Settings()
 
 _INSECURE_SECRET = "change-me-in-production"
-if settings.ENVIRONMENT == "production" and settings.JWT_SECRET == _INSECURE_SECRET:
+# Values that ship in this repo's templates/docs. Anyone can read them, so a token
+# signed with one of them can be forged. An empty value is just as bad: docker-compose
+# passes JWT_SECRET=${JWT_SECRET}, which becomes "" when .env does not set it.
+_PLACEHOLDER_SECRETS = {
+    "",
+    _INSECURE_SECRET,
+    "<generate: openssl rand -hex 32>",
+    "replace_with_64_character_hex_secret",
+    "REPLACE_WITH_64_CHAR_HEX_STRING",
+    "your_64_hex_chars_here",
+}
+_MIN_JWT_SECRET_LENGTH = 32
+
+
+def jwt_secret_is_placeholder(secret: str) -> bool:
+    """True when the secret is empty or one of the publicly known template values."""
+    return secret.strip() in _PLACEHOLDER_SECRETS
+
+
+def jwt_secret_is_weak(secret: str) -> bool:
+    """True when the secret is a placeholder or too short to resist brute force."""
+    return jwt_secret_is_placeholder(secret) or len(secret.strip()) < _MIN_JWT_SECRET_LENGTH
+
+
+if settings.ENVIRONMENT == "production" and jwt_secret_is_weak(settings.JWT_SECRET):
     raise RuntimeError(
-        "JWT_SECRET must be changed from the default before running in production. "
+        "JWT_SECRET must be set to a random value of at least "
+        f"{_MIN_JWT_SECRET_LENGTH} characters before running in production. "
         "Generate one with: openssl rand -hex 32"
+    )
+elif settings.ENVIRONMENT != "test" and jwt_secret_is_placeholder(settings.JWT_SECRET):
+    # Development convenience without forgeable tokens: use a random per-process
+    # secret. Logins stop working after a backend restart until JWT_SECRET is set.
+    import logging
+    import secrets as _secrets
+
+    settings.JWT_SECRET = _secrets.token_hex(32)
+    logging.getLogger(__name__).warning(
+        "JWT_SECRET is empty or a template placeholder; using a random per-process "
+        "secret. Set JWT_SECRET in .env (openssl rand -hex 32) to keep logins across restarts."
     )
 
 _INSECURE_ADMIN_PASSWORD = "ParallaxAdmin!"
